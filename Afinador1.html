@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Afinador de Batucada Pro</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Roboto+Mono:wght@400;700&display=swap');
+        
+        body {
+            font-family: 'Roboto Mono', monospace;
+            background-color: #1a1a1a;
+            color: #e5e5e5;
+            touch-action: manipulation; /* Mejora respuesta táctil */
+        }
+        
+        .meter-container {
+            position: relative;
+            width: 100%;
+            /* Altura aumentada para acomodar el nuevo diseño */
+            height: 300px; 
+            display: flex;
+            justify-content: center;
+            align-items: flex-end; /* Alinear canvas al fondo */
+            overflow: hidden;
+            padding-bottom: 20px;
+        }
+
+        /* Efecto de luz cuando está afinado */
+        .glow-success {
+            box-shadow: 0 0 40px rgba(74, 222, 128, 0.5);
+            border-color: #4ade80 !important;
+        }
+
+        .btn-control {
+            transition: all 0.2s;
+        }
+        .btn-control:active {
+            transform: scale(0.95);
+        }
+
+        /* Estilos para las etiquetas de texto centrales */
+        .center-labels {
+            position: absolute;
+            bottom: 30px;
+            left: 0;
+            right: 0;
+            text-align: center;
+        }
+    </style>
+</head>
+<body class="h-screen flex flex-col items-center justify-between p-4">
+
+    <!-- Header -->
+    <header class="w-full text-center py-2">
+        <h1 class="text-2xl font-bold text-yellow-500"><i class="fas fa-drum"></i> Batucada Tuner</h1>
+        <p class="text-xs text-gray-400">Optimizado para Surdos y Graves</p>
+    </header>
+
+    <!-- Visualizador Principal -->
+    <main class="w-full max-w-md flex flex-col items-center gap-4 flex-grow justify-center">
+        
+        <!-- Canvas de la Aguja -->
+        <div class="meter-container bg-gray-900 rounded-3xl border-4 border-gray-700 shadow-xl" id="meterBox">
+            <!-- Canvas más grande para el nuevo diseño -->
+            <canvas id="tunerCanvas" width="380" height="250"></canvas>
+            
+            <!-- Etiquetas centrales superpuestas -->
+            <div class="center-labels">
+                <!-- Valor Objetivo Grande -->
+                <div id="targetDisplay" class="text-6xl font-bold text-white leading-none">--</div>
+                <div class="text-xs text-gray-400 uppercase tracking-wider mb-1">Hz Objetivo</div>
+                
+                <!-- Valor Detectado Pequeño -->
+                <div class="flex flex-col items-center justify-center mt-2">
+                     <div id="noteDisplay" class="text-2xl font-bold text-yellow-400">--</div>
+                     <div class="text-xs text-gray-500">Hz Actual</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Indicador de Estado -->
+        <div id="statusIndicator" class="text-center h-8 font-bold text-lg text-gray-500">
+            Silencio... esperando golpe
+        </div>
+
+        <!-- Controles de Objetivo -->
+        <div class="w-full bg-gray-800 p-4 rounded-xl shadow-lg mt-4">
+            <div class="flex justify-between items-center mb-2">
+                <span class="text-gray-300">Frecuencia Objetivo (Hz)</span>
+                <span class="bg-yellow-600 text-black px-2 py-0.5 rounded text-xs font-bold">Personalizado</span>
+            </div>
+            
+            <div class="flex items-center gap-4">
+                <button onclick="adjustTarget(-1)" class="btn-control bg-gray-700 w-12 h-12 rounded-full text-xl font-bold">-</button>
+                <input type="number" id="targetFreq" value="45" class="bg-black text-white text-center text-3xl w-full rounded-lg border border-gray-600 py-2 focus:outline-none focus:border-yellow-500" inputmode="decimal">
+                <button onclick="adjustTarget(1)" class="btn-control bg-gray-700 w-12 h-12 rounded-full text-xl font-bold">+</button>
+            </div>
+            
+            <div class="flex justify-between mt-3 text-xs text-gray-500">
+                <button onclick="setPreset(40)" class="hover:text-white">Surdo 24" (40Hz)</button>
+                <button onclick="setPreset(45)" class="hover:text-white">Surdo 22" (45Hz)</button>
+                <button onclick="setPreset(55)" class="hover:text-white">Surdo 18" (55Hz)</button>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Botón de Inicio -->
+    <footer class="w-full max-w-md py-4">
+        <button id="startBtn" class="w-full bg-green-600 hover:bg-green-500 text-white font-bold py-4 rounded-xl text-xl shadow-lg transition-colors flex items-center justify-center gap-2">
+            <i class="fas fa-microphone"></i> ACTIVAR MICRÓFONO
+        </button>
+    </footer>
+
+    <script>
+        // Configuración Audio
+        let audioContext = null;
+        let analyser = null;
+        let microphone = null;
+        let filter = null;
+        let isRunning = false;
+        
+        // Configuración afinación
+        const BUFLEN = 2048;
+        let buf = new Float32Array(BUFLEN);
+        let targetHz = 45;
+        let lastDetectedHz = 0;
+        let lastUpdate = 0;
+        
+        // Elementos UI
+        const canvas = document.getElementById('tunerCanvas');
+        const ctx = canvas.getContext('2d');
+        const displayDiv = document.getElementById('noteDisplay');
+        const targetDisplayDiv = document.getElementById('targetDisplay'); // Nuevo elemento
+        const statusDiv = document.getElementById('statusIndicator');
+        const meterBox = document.getElementById('meterBox');
+        const startBtn = document.getElementById('startBtn');
+        const inputTarget = document.getElementById('targetFreq');
+
+        // Inicializar UI
+        inputTarget.value = targetHz;
+        targetDisplayDiv.innerText = targetHz; // Mostrar objetivo inicial
+
+        // Event Listeners
+        startBtn.addEventListener('click', toggleTuner);
+        inputTarget.addEventListener('change', (e) => {
+            let val = parseFloat(e.target.value);
+            if (!isNaN(val) && val > 0) {
+                targetHz = val;
+                targetDisplayDiv.innerText = targetHz; // Actualizar display
+                drawMeter(); // Redibujar escala
+            }
+        });
+
+        function setPreset(val) {
+            targetHz = val;
+            inputTarget.value = val;
+            targetDisplayDiv.innerText = targetHz; // Actualizar display
+            drawMeter(); // Redibujar escala
+        }
+
+        function adjustTarget(delta) {
+            targetHz += delta;
+            inputTarget.value = targetHz;
+            targetDisplayDiv.innerText = targetHz; // Actualizar display
+            drawMeter(); // Redibujar escala
+        }
+
+        async function toggleTuner() {
+            if (isRunning) {
+                location.reload();
+                return;
+            }
+
+            try {
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+                const stream = await navigator.mediaDevices.getUserMedia({ 
+                    audio: {
+                        echoCancellation: false,
+                        autoGainControl: false,
+                        noiseSuppression: false
+                    } 
+                });
+
+                microphone = audioContext.createMediaStreamSource(stream);
+                analyser = audioContext.createAnalyser();
+                analyser.fftSize = 2048;
+
+                filter = audioContext.createBiquadFilter();
+                filter.type = "lowpass";
+                filter.frequency.value = 200;
+
+                microphone.connect(filter);
+                filter.connect(analyser);
+
+                isRunning = true;
+                startBtn.classList.replace('bg-green-600', 'bg-red-600');
+                startBtn.innerHTML = '<i class="fas fa-stop"></i> DETENER';
+                statusDiv.innerText = "Escuchando...";
+                
+                updatePitch();
+            } catch (err) {
+                alert("Error al acceder al micrófono: " + err);
+            }
+        }
+
+        function autoCorrelate(buf, sampleRate) {
+            let SIZE = buf.length;
+            let rms = 0;
+            for (let i = 0; i < SIZE; i++) { let val = buf[i]; rms += val * val; }
+            rms = Math.sqrt(rms / SIZE);
+            if (rms < 0.05) return -1;
+
+            let r1 = 0, r2 = SIZE - 1, thres = 0.2;
+            for (let i = 0; i < SIZE / 2; i++) { if (Math.abs(buf[i]) < thres) { r1 = i; break; } }
+            for (let i = 1; i < SIZE / 2; i++) { if (Math.abs(buf[SIZE - i]) < thres) { r2 = SIZE - i; break; } }
+            buf = buf.slice(r1, r2); SIZE = buf.length;
+
+            let c = new Array(SIZE).fill(0);
+            for (let i = 0; i < SIZE; i++) { for (let j = 0; j < SIZE - i; j++) { c[i] = c[i] + buf[j] * buf[j + i]; } }
+            let d = 0; while (c[d] > c[d + 1]) d++;
+            let maxval = -1, maxpos = -1;
+            for (let i = d; i < SIZE; i++) { if (c[i] > maxval) { maxval = c[i]; maxpos = i; } }
+            let T0 = maxpos;
+            let x1 = c[T0 - 1], x2 = c[T0], x3 = c[T0 + 1];
+            let a = (x1 + x3 - 2 * x2) / 2; let b = (x3 - x1) / 2;
+            if (a) T0 = T0 - b / (2 * a);
+            return sampleRate / T0;
+        }
+
+        function updatePitch() {
+            analyser.getFloatTimeDomainData(buf);
+            let ac = autoCorrelate(buf, audioContext.sampleRate);
+            
+            if (ac !== -1) {
+                if (ac > 25 && ac < 200) {
+                    lastDetectedHz = ac;
+                    lastUpdate = Date.now();
+                    statusDiv.innerText = "¡GOLPE DETECTADO!";
+                    statusDiv.style.color = "#4ade80";
+                }
+            } else {
+                if (Date.now() - lastUpdate > 2000) {
+                    statusDiv.innerText = "Esperando golpe...";
+                    statusDiv.style.color = "#6b7280";
+                    // lastDetectedHz = 0; // Opcional: resetear aguja
+                }
+            }
+
+            drawMeter();
+
+            if (isRunning) {
+                requestAnimationFrame(updatePitch);
+            }
+        }
+
+        // --- NUEVA FUNCIÓN DE DIBUJADO (Estilo Aguja.JPG) ---
+        function drawMeter() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            
+            const centerX = canvas.width / 2;
+            const centerY = canvas.height - 40; // Subir un poco el centro
+            const radius = 160; // Radio más grande
+            const startAngle = Math.PI;
+            const endAngle = 2 * Math.PI;
+
+            // 1. Dibujar Arco de Gradiente (Fondo)
+            let gradient = ctx.createLinearGradient(centerX - radius, centerY, centerX + radius, centerY);
+            gradient.addColorStop(0.1, '#ef4444'); // Rojo Izquierda
+            gradient.addColorStop(0.5, '#22c55e'); // Verde Centro
+            gradient.addColorStop(0.9, '#ef4444'); // Rojo Derecha
+
+            ctx.beginPath();
+            ctx.arc(centerX, centerY, radius, startAngle, endAngle);
+            ctx.lineWidth = 25;
+            ctx.strokeStyle = gradient;
+            ctx.lineCap = 'round';
+            ctx.stroke();
+
+            // 2. Dibujar Escala (Ticks y Etiquetas)
+            // Definimos el rango visual como +/- 15% del objetivo
+            const rangePercent = 0.15;
+            const minScaleHz = targetHz * (1 - rangePercent);
+            const maxScaleHz = targetHz * (1 + rangePercent);
+            
+            ctx.fillStyle = '#9ca3af'; // Color texto escala
+            ctx.strokeStyle = '#d1d5db'; // Color ticks
+            ctx.lineWidth = 2;
+            ctx.font = '12px Roboto Mono';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+
+            // Dibujar 3 marcas principales y sus etiquetas
+            [minScaleHz, targetHz, maxScaleHz].forEach((hzVal, index) => {
+                // Mapear Hz a ángulo (lineal para la escala visual)
+                let relativePos = (hzVal - minScaleHz) / (maxScaleHz - minScaleHz);
+                let angle = startAngle + relativePos * (endAngle - startAngle);
+                
+                // Dibujar Tick
+                ctx.beginPath();
+                ctx.moveTo(centerX + Math.cos(angle) * (radius - 15), centerY + Math.sin(angle) * (radius - 15));
+                ctx.lineTo(centerX + Math.cos(angle) * (radius + 5), centerY + Math.sin(angle) * (radius + 5));
+                ctx.stroke();
+
+                // Dibujar Etiqueta numérica
+                // Solo dibujar etiquetas de extremos, el centro ya está en grande
+                if (index !== 1) {
+                    let labelX = centerX + Math.cos(angle) * (radius + 25);
+                    let labelY = centerY + Math.sin(angle) * (radius + 25);
+                    ctx.fillText(Math.round(hzVal), labelX, labelY);
+                }
+            });
+
+            // 3. Actualizar Texto HTML y Feedback
+            if (lastDetectedHz === 0) {
+                displayDiv.innerText = "--";
+                meterBox.classList.remove('glow-success');
+                return; // No dibujar aguja si no hay lectura
+            }
+
+            displayDiv.innerText = lastDetectedHz.toFixed(1);
+
+            // Calcular Cents para la posición de la aguja (escala logarítmica musical)
+            let cents = 1200 * Math.log2(lastDetectedHz / targetHz);
+            
+            // Rango visual de la aguja en cents (e.g., +/- 100 cents para todo el arco)
+            const maxVisualCents = 100;
+            let clampedCents = Math.max(-maxVisualCents, Math.min(maxVisualCents, cents));
+            
+            // Mapear cents al ángulo de la aguja
+            // -100 cents -> PI (izquierda), 0 cents -> 1.5*PI (centro), +100 cents -> 2*PI (derecha)
+            let needleAngle = Math.PI * 1.5 + (clampedCents / maxVisualCents) * (Math.PI / 2);
+
+            // Feedback visual
+            if (Math.abs(cents) < 5) {
+                meterBox.classList.add('glow-success');
+                if (Date.now() - lastUpdate < 1000) statusDiv.innerText = "¡PERFECTO!";
+                statusDiv.style.color = "#4ade80";
+            } else {
+                meterBox.classList.remove('glow-success');
+                if (Date.now() - lastUpdate < 1000) {
+                   statusDiv.innerText = cents < 0 ? "BAJO (Apretar)" : "ALTO (Aflojar)";
+                   statusDiv.style.color = "#facc15"; 
+                }
+            }
+
+            // 4. Dibujar Aguja
+            ctx.save();
+            ctx.translate(centerX, centerY);
+            ctx.rotate(needleAngle);
+
+            // Línea de la aguja
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.lineTo(0, -radius + 10); // Punta hacia arriba
+            ctx.lineWidth = 4;
+            ctx.strokeStyle = '#fff';
+            ctx.lineCap = 'round';
+            ctx.shadowColor = 'rgba(0,0,0,0.5)';
+            ctx.shadowBlur = 10;
+            ctx.stroke();
+            ctx.shadowBlur = 0; // Reset shadow
+
+            // Pivote central
+            ctx.beginPath();
+            ctx.arc(0, 0, 8, 0, 2 * Math.PI);
+            ctx.fillStyle = '#fff';
+            ctx.fill();
+            ctx.strokeStyle = '#333';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            
+            ctx.restore();
+        }
+
+        // Dibujar el medidor inicial al cargar
+        drawMeter();
+    </script>
+</body>
+</html>
